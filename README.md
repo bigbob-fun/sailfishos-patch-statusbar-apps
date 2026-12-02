@@ -4,6 +4,8 @@ Keeps the Sailfish OS status bar visible **inside applications**, in the notch b
 
 Tested only on the **Jolla Phone (2026)** with **Sailfish OS 5.2.0.22**.
 
+Discussion and feedback: https://forum.sailfishos.org/t/37249
+
 ![Status bar inside the Clock app](screenshots/1-app-statusbar.png)
 
 ## Behaviour
