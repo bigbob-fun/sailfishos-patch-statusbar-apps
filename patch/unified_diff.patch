@@ -1,0 +1,186 @@
+--- a/usr/lib64/qt5/qml/Sailfish/Silica/ApplicationWindow.qml
++++ b/usr/lib64/qt5/qml/Sailfish/Silica/ApplicationWindow.qml
+@@ -123,7 +123,22 @@
+     property QtObject __quickWindow
+     onWindowChanged: {
+         __quickWindow = window ? window : null
++        _bbfUpdateFullscreenFlag()
+     }
++
++    // bigbob.fun-statusbar-apps : page plein écran (photo, vidéo…) => drapeau StaysOnTop
++    // sur la fenêtre, lu par lipstick pour masquer la barre d'état superposée aux applis.
++    readonly property bool _bbfFullscreenPage: !!stack.currentPage
++                                               && stack.currentPage.cutoutMode === CutoutMode.FullScreen
++    function _bbfUpdateFullscreenFlag() {
++        if (!Private.Config.wayland || !__quickWindow)
++            return
++        var f = __quickWindow.flags
++        var nf = _bbfFullscreenPage ? (f | Qt.WindowStaysOnTopHint) : (f & ~Qt.WindowStaysOnTopHint)
++        if (nf !== f)
++            __quickWindow.flags = nf
++    }
++    on_BbfFullscreenPageChanged: _bbfUpdateFullscreenFlag()
+     property var _coverIncubator: null
+ 
+     function _loadCover() {
+--- a/usr/share/lipstick-jolla-home-qt5/compositor.qml
++++ b/usr/share/lipstick-jolla-home-qt5/compositor.qml
+@@ -26,6 +26,7 @@
+ import "compositor"
+ import "main"
+ import "windowwrappers"
++import "statusarea" as BbfStatus
+ 
+ Compositor {
+     id: root
+@@ -1331,6 +1332,31 @@
+ 
+             RotatingItem {
+                 id: indicatorApplicationForeground
++
++                // bigbob.fun-statusbar-apps : barre d'état permanente au-dessus des applications
++                // (portrait), masquée si l'appli signale une page plein écran (photo, vidéo…)
++                // par le drapeau StaysOnTop (2) ou désactive les gestes système (1).
++                BbfStatus.StatusBar {
++                    id: bbfAppStatusBar
++
++                    bbfInlineClock: true
++                    readonly property QtObject bbfSurface: appLayerItem.window && appLayerItem.window.window
++                                                           ? appLayerItem.window.window.surface : null
++                    readonly property bool bbfShown: root.systemInitComplete
++                                                     && appLayerItem.active
++                                                     && peekLayer.exposed && !peekLayer.peeking
++                                                     && !indicatorApplicationForeground.transposed
++                                                     && !!bbfSurface
++                                                     && !(bbfSurface.windowFlags & 3)
++
++                    z: -1
++                    enabled: false
++                    backgroundVisible: true
++                    updatesEnabled: bbfShown
++                    opacity: bbfShown ? appLayerItem.contentOpacity : 0.0
++                    visible: opacity > 0.0
++                    Behavior on opacity { FadeAnimation {} }
++                }
+             }
+ 
+             LauncherLayer {
+--- a/usr/share/lipstick-jolla-home-qt5/statusarea/StatusArea.qml
++++ b/usr/share/lipstick-jolla-home-qt5/statusarea/StatusArea.qml
+@@ -27,6 +27,34 @@
+     property bool updatesEnabled: true
+     property bool recentlyOnDisplay: true
+     property bool lockscreenMode
++    property bool bbfInlineClock: true // bigbob.fun-statusbar-apps : horloge hh:mm:ss à gauche, partout
++    // bigbob.fun-statusbar-apps : en mode barre d'applis (portrait + encoche), indicateurs gauche et droite
++    // à la même échelle, la plus grande qui tient de chaque côté de l'encoche, centrés dans la bande.
++    readonly property bool bbfCutoutMode: bbfInlineClock && Screen.hasCutouts
++                                          && Lipstick.compositor.topmostWindowOrientation === Qt.PortraitOrientation
++    // taille par défaut partout : rapport police extra-petite / petite (≈ 0,86), réduite encore
++    // seulement si une rangée toucherait l'encoche.
++    readonly property real bbfScale: !bbfInlineClock ? 1.0
++        : Math.max(0.3, Math.min(Theme.fontSizeExtraSmall / Theme.fontSizeSmall,
++              !bbfCutoutMode ? 1.0 : (bbfLeftZoneW - 2 * bbfEdgeMargin) / Math.max(1, leftIndicators.width),
++              !bbfCutoutMode ? 1.0 : (bbfRightZoneW - 2 * bbfEdgeMargin) / Math.max(1, rightIndicators.width)))
++    // marge latérale en mode encoche : juste ce que le coin arrondi du haut mord à la hauteur du haut
++    // des blocs (mis à l'échelle et centrés), + 2 px, au lieu de cornerPadding (prévu pour le coin du bas).
++    readonly property real bbfEdgeMargin: {
++        if (!bbfCutoutMode)
++            return cornerPadding
++        var r = Math.max(Screen.topLeftCorner.radius, Screen.topRightCorner.radius)
++        // échelle par défaut (pas bbfScale, qui dépend de cette marge) : marge prudente
++        var top = (Screen.topCutout.height - batteryStatusIndicator.height * Theme.fontSizeExtraSmall / Theme.fontSizeSmall) / 2
++        var d = Math.max(0, r - top)
++        return Math.ceil(r - Math.sqrt(Math.max(0, r * r - d * d))) + 2
++    }
++    // centrage dynamique (choix de Stéphane, simulation 02/12) : chaque bloc centré dans sa zone,
++    // gauche = bord → encoche, droite = encoche → bord ; recalculé quand une icône apparaît/disparaît.
++    // bbfEdgeMargin reste la marge minimale (le bloc est réduit s'il ne tient plus).
++    readonly property real bbfLeftZoneW: Screen.topCutout.x
++    readonly property real bbfRightZoneX: Screen.topCutout.x + Screen.topCutout.width
++    readonly property real bbfRightZoneW: width - bbfRightZoneX
+     property color color: Theme.primaryColor
+     property int cornerPadding: {
+         // assuming the roundings are simple with x and y detached the radius amount from edges.
+@@ -61,7 +89,11 @@
+         Row {
+             id: leftIndicators
+ 
+-            x: statusArea.cornerPadding
++            x: statusArea.bbfCutoutMode ? (statusArea.bbfLeftZoneW - width * statusArea.bbfScale) / 2 // bigbob.fun-statusbar-apps : centré dans la zone gauche
++                                        : statusArea.cornerPadding
++            y: statusArea.bbfCutoutMode ? (Screen.topCutout.height - height) / 2 - statusArea.y : 0 // bigbob.fun-statusbar-apps : centré sur l'encoche (statusArea.y = décalage baseY de StatusBar)
++            scale: statusArea.bbfScale
++            transformOrigin: Item.Left
+             height: batteryStatusIndicator.height
+             spacing: Theme.paddingSmall
+ 
+@@ -93,6 +125,31 @@
+                          ? 1.0 : 0.0
+             }
+ 
++            // bigbob.fun-statusbar-apps : horloge avec secondes dans la place libre avant l'encoche,
++            // même police que la batterie ; toute la rangée est mise à l'échelle (bbfScale).
++            Text {
++                id: bbfClock
++
++                property date bbfNow: new Date()
++
++                visible: statusArea.bbfInlineClock
++                anchors.verticalCenter: parent.verticalCenter
++                width: visible ? implicitWidth : 0
++                height: parent.height
++                color: statusArea.color
++                font { family: Theme.fontFamilyHeading; pixelSize: Theme.fontSizeSmall }
++                verticalAlignment: Text.AlignVCenter
++                text: Qt.formatTime(bbfNow, "hh:mm:ss")
++
++                Timer {
++                    interval: 1000
++                    repeat: true
++                    triggeredOnStart: true
++                    running: bbfClock.visible && statusArea.updatesEnabled
++                    onTriggered: bbfClock.bbfNow = new Date()
++                }
++            }
++
+             //XXX Headset indicator
+             //XXX Call forwarding indicator
+         }
+@@ -115,7 +172,7 @@
+                 x: Math.max((iconBar.width - width)/2 - parent.x, 0)
+                 y: (parent.height - height) / 2
+                 sourceComponent: lockscreenMode ? lockIcon
+-                                                : displayClockOnLauncher.value ? undefined // clock already shown on the launcher header
++                                                : (displayClockOnLauncher.value || statusArea.bbfInlineClock) ? undefined // clock already shown on the launcher header
+                                                                                : timeText
+ 
+ 
+@@ -158,10 +215,16 @@
+         Row {
+             id: rightIndicators
+ 
++            y: statusArea.bbfCutoutMode ? (Screen.topCutout.height - height) / 2 - statusArea.y : 0 // bigbob.fun-statusbar-apps : centré sur l'encoche (statusArea.y = décalage baseY de StatusBar)
++            scale: statusArea.bbfScale
++            // bigbob.fun-statusbar-apps : en mode encoche, centré dans la zone droite (ancrage à droite retiré)
++            transformOrigin: statusArea.bbfCutoutMode ? Item.Left : Item.Right
++            x: statusArea.bbfCutoutMode ? statusArea.bbfRightZoneX + (statusArea.bbfRightZoneW - width * statusArea.bbfScale) / 2 : 0
++
+             height: leftIndicators.height
+             spacing: Theme.paddingSmall
+             anchors {
+-                right: parent.right
++                right: statusArea.bbfCutoutMode ? undefined : parent.right
+                 rightMargin: statusArea.cornerPadding
+             }
+ 
+--- a/usr/share/lipstick-jolla-home-qt5/statusarea/StatusBar.qml
++++ b/usr/share/lipstick-jolla-home-qt5/statusarea/StatusBar.qml
+@@ -13,6 +13,7 @@
+     property alias updatesEnabled: statusArea.updatesEnabled
+     property alias recentlyOnDisplay: statusArea.recentlyOnDisplay
+     property alias lockscreenMode: statusArea.lockscreenMode
++    property alias bbfInlineClock: statusArea.bbfInlineClock // bigbob.fun-statusbar-apps
+     property alias color: statusArea.color
+     property alias backgroundVisible: background.visible
+     property alias shadowVisible: statusArea.shadowVisible
